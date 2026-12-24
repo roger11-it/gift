@@ -1,21 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
-<!--
-  FOR YOU, ALFIYA — 100% STANDALONE HTML VERSION (NO BUILD STEP NEEDED)
-  TO LAUNCH ON GITHUB PAGES:
-    1. Rename this file to `index.html`.
-    2. Upload it to your GitHub repo right beside your songs:
-         - m1.mp3, m2.mp3 ... up to m8.mp3 (also supports .m4a, .wav, .ogg, .aac)
-           It automatically loops ONLY the songs that exist!
-       Optional caption files (for exact synced lyrics):
-         - m1.lrc, m2.lrc ... m8.lrc (also supports .vtt, .srt)
-       Special Merry Christmas song (plays automatically when countdown ends):
-         - christmas.mp3 (+ optional christmas.lrc)
-       (Embedded ID3v2 lyrics inside the MP3 files are also read automatically!)
-    3. Enable GitHub Pages on your repo branch. Done!
-  TO EDIT WORDS: search for "EDIT YOUR WORDS HERE".
-  TO TEST COUNTDOWN: add ?preview to the end of the URL.
--->
+
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -729,32 +714,47 @@ for (let i = 0; i < 20; i++) {
     } catch { return { lyrics: null }; }
   }
 
+  async function checkAudioUrl(url) {
+    try {
+      const head = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
+      if (head.ok) {
+        const ct = (head.headers.get('content-type') || '').toLowerCase();
+        return !ct.includes('text/html') && !ct.includes('application/json');
+      }
+      if (head.status === 405 || head.status === 403) {
+        const res = await fetch(url, { headers: { Range: 'bytes=0-15' } });
+        if (!res.ok) return false;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('text/html') || ct.includes('application/json')) return false;
+        const buf = await res.arrayBuffer();
+        if (!buf.byteLength) return false;
+        return !isHtmlLike(new TextDecoder().decode(buf.slice(0, 16)));
+      }
+    } catch {}
+    return false;
+  }
+
   async function probeAudio(base, isPrimary = false) {
     const exts = isPrimary ? AUDIO_EXTS : ['mp3', 'm4a', 'wav', 'ogg'];
     for (const ext of exts) {
       const url = `./${base}.${ext}`;
-      try {
-        // Fast HEAD first (works cleanly on GitHub Pages with zero download overhead)
-        const head = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
-        if (head.ok) {
-          const ct = (head.headers.get('content-type') || '').toLowerCase();
-          if (!ct.includes('text/html') && !ct.includes('application/json')) {
-            return url;
-          }
-          continue;
-        }
-        // Fallback to small Range GET if host blocks HEAD
-        if (head.status === 405 || head.status === 403) {
-          const res = await fetch(url, { headers: { Range: 'bytes=0-15' } });
-          if (!res.ok) continue;
-          const ct = (res.headers.get('content-type') || '').toLowerCase();
-          if (ct.includes('text/html') || ct.includes('application/json')) continue;
-          const buf = await res.arrayBuffer();
-          if (!buf.byteLength) continue;
-          if (isHtmlLike(new TextDecoder().decode(buf.slice(0, 16)))) continue;
-          return url;
-        }
-      } catch {}
+      if (await checkAudioUrl(url)) return url;
+    }
+    return null;
+  }
+
+  async function probeChristmasAudio() {
+    const bases = ['christmas', 'Christmas', 'CHRISTMAS'];
+    const exts = ['mp3', 'm4a', 'wav', 'ogg', 'aac', 'mpeg', 'mp4', 'webm', 'flac', 'MP3', 'M4A'];
+    for (const b of bases) {
+      for (const ext of exts) {
+        const url = `./${b}.${ext}`;
+        if (await checkAudioUrl(url)) return { url, baseName: b };
+      }
+    }
+    for (const b of bases) {
+      const url = `./${b}`;
+      if (await checkAudioUrl(url)) return { url, baseName: b };
     }
     return null;
   }
@@ -793,9 +793,13 @@ for (let i = 0; i < 20; i++) {
   tracks.push(christmasTrack);
 
   let idx = 0, wanted = true, hasStarted = false, playInFlight = false, showCC = true, checked = false, lastCue = -99, lastTrackId = '';
-  let countdownUnlocked = false, christmasTriggered = false;
-  // Pre-seed m1.mp3 so even a tap within the first milliseconds unlocks audio immediately
-  if (tracks[0] && !tracks[0].url) {
+  const alreadyPastCountdown = !location.search.includes('preview') && Date.now() >= new Date(2026, 11, 25, 0, 0, 0, 0).getTime();
+  let countdownUnlocked = alreadyPastCountdown, christmasTriggered = alreadyPastCountdown;
+  // Pre-seed christmas.mp3 if countdown already ended, otherwise m1.mp3 for instant first-tap unlock
+  if (alreadyPastCountdown) {
+    christmasTrack.url = './christmas.mp3';
+    idx = christmasIdx;
+  } else if (tracks[0] && !tracks[0].url) {
     tracks[0].url = './m1.mp3';
   }
   const playableIndices = () => tracks.map((t, i) => (t.url && (!t.isChristmas || countdownUnlocked)) ? i : -1).filter(i => i >= 0);
@@ -840,21 +844,30 @@ for (let i = 0; i < 20; i++) {
     $('#capNext').textContent = next ? next.text : '';
   }
 
+  function safeResetTime() {
+    if (audio.readyState > 0) {
+      try { audio.currentTime = 0; } catch {}
+    }
+  }
+
+  function setAudioSource(url) {
+    if (audio.getAttribute('data-url') === url) return false;
+    audio.src = url;
+    audio.setAttribute('data-url', url);
+    return true;
+  }
+
   function startPlayback(resetToBeginning = false, force = false) {
     const p = playableIndices();
     if (!wanted || !p.length) return;
     if (playInFlight && !force) return;
-    if (!tracks[idx] || !tracks[idx].url) {
+    if (!tracks[idx] || !tracks[idx].url || (tracks[idx].isChristmas && !countdownUnlocked)) {
       idx = p[0];
     }
     const cur = tracks[idx];
-    if (audio.getAttribute('data-url') !== cur.url) {
-      audio.src = cur.url;
-      audio.setAttribute('data-url', cur.url);
-      audio.currentTime = 0;
-      audio.load();
-    } else if (resetToBeginning && !hasStarted && audio.currentTime > 0.25) {
-      try { audio.currentTime = 0; } catch {}
+    const changed = setAudioSource(cur.url);
+    if (!changed && resetToBeginning && !hasStarted && audio.readyState > 0 && audio.currentTime > 0.25) {
+      safeResetTime();
     }
     audio.muted = false;
     audio.volume = 1;
@@ -874,9 +887,7 @@ for (let i = 0; i < 20; i++) {
         paintDock();
       }).catch(() => {
         playInFlight = false;
-        if (!hasStarted) {
-          try { audio.currentTime = 0; } catch {}
-        }
+        if (!hasStarted) safeResetTime();
         paintDock();
       });
     } else {
@@ -903,6 +914,9 @@ for (let i = 0; i < 20; i++) {
       wanted = true;
       hasStarted = false;
       loadTrack(christmasIdx, true);
+    } else if (!christmasTriggered) {
+      // Retry probing in case christmas file wasn't resolved yet
+      paintDock();
     } else {
       paintDock();
     }
@@ -912,14 +926,8 @@ for (let i = 0; i < 20; i++) {
     idx = newIdx; lastCue = -99;
     const cur = tracks[idx];
     if (!cur || !cur.url) { audio.pause(); audio.removeAttribute('src'); audio.removeAttribute('data-url'); paintDock(); return; }
-    if (audio.getAttribute('data-url') !== cur.url) {
-      audio.src = cur.url;
-      audio.setAttribute('data-url', cur.url);
-      audio.currentTime = 0;
-      audio.load();
-    } else {
-      try { audio.currentTime = 0; } catch {}
-    }
+    const changed = setAudioSource(cur.url);
+    if (!changed) safeResetTime();
     if (autoPlay && wanted) startPlayback(true, true);
     paintDock();
   }
@@ -1040,11 +1048,25 @@ for (let i = 0; i < 20; i++) {
   }
 
   // Probe the special Merry Christmas song quietly so it's ready the second countdown ends
-  probeAudio(christmasTrack.baseName, true).then(url => {
-    if (!url || christmasTrack.isLocal) return;
-    christmasTrack.url = url;
+  probeChristmasAudio().then(found => {
+    if (christmasTrack.isLocal) return;
+    if (!found) {
+      // Pre-seeded ./christmas.mp3 doesn't exist; clear it and fall back to m1..m8 cleanly
+      christmasTrack.url = null;
+      if (alreadyPastCountdown && audio.getAttribute('data-url') === './christmas.mp3') {
+        christmasTriggered = false;
+        const p = playableIndices();
+        if (p.length) loadTrack(p[0], true);
+        else { audio.pause(); audio.removeAttribute('src'); audio.removeAttribute('data-url'); paintDock(); }
+      } else {
+        paintDock();
+      }
+      return;
+    }
+    christmasTrack.url = found.url;
+    christmasTrack.baseName = found.baseName;
     enrichTrack(christmasTrack);
-    if (countdownUnlocked && !christmasTriggered) {
+    if (countdownUnlocked && (!christmasTriggered || audio.getAttribute('data-url') !== found.url)) {
       christmasTriggered = true;
       wanted = true;
       hasStarted = false;
