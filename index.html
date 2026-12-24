@@ -359,7 +359,7 @@ background:radial-gradient(ellipse at center,#fdf7ec 45%,#efdfc0 88%,#d8bd8e);bo
 </div>
 
 <!-- Real 2-song player (m1 & m2) + floating synchronized lyric captions -->
-<audio id="audioEl" autoplay playsinline preload="auto"></audio>
+<audio id="audioEl" src="./m1.mp3" data-url="./m1.mp3" autoplay playsinline preload="auto"></audio>
 
 <div id="lyric-captions" class="empty" hidden aria-live="polite" aria-atomic="true">
   <p class="lyric-prev" id="capPrev"></p>
@@ -771,7 +771,11 @@ for (let i = 0; i < 20; i++) {
     title: s.title, artist: s.artist || '',
     lyrics: s.lyrics && s.lyrics.trim() ? parseAnyLyrics(s.lyrics, 'auto', 'config') : null
   }));
-  let idx = 0, wanted = true, hasStarted = false, showCC = true, checked = false, lastCue = -99, lastTrackId = '';
+  let idx = 0, wanted = true, hasStarted = false, playInFlight = false, showCC = true, checked = false, lastCue = -99, lastTrackId = '';
+  // Pre-seed m1.mp3 so even a tap within the first milliseconds unlocks audio immediately
+  if (tracks[0] && !tracks[0].url) {
+    tracks[0].url = './m1.mp3';
+  }
   const playableIndices = () => tracks.map((t, i) => t.url ? i : -1).filter(i => i >= 0);
   const hasHosted = () => tracks.some(t => t.url && !t.isLocal);
   const isPlaying = () => !audio.paused && !audio.ended && !!audio.getAttribute('data-url');
@@ -814,9 +818,10 @@ for (let i = 0; i < 20; i++) {
     $('#capNext').textContent = next ? next.text : '';
   }
 
-  function startPlayback(resetToBeginning = false) {
+  function startPlayback(resetToBeginning = false, force = false) {
     const p = playableIndices();
     if (!wanted || !p.length) return;
+    if (playInFlight && !force) return;
     if (!tracks[idx] || !tracks[idx].url) {
       idx = p[0];
     }
@@ -826,27 +831,42 @@ for (let i = 0; i < 20; i++) {
       audio.setAttribute('data-url', cur.url);
       audio.currentTime = 0;
       audio.load();
-    } else if (resetToBeginning) {
+    } else if (resetToBeginning && !hasStarted && audio.currentTime > 0.25) {
       try { audio.currentTime = 0; } catch {}
     }
     audio.muted = false;
     audio.volume = 1;
-    audio.play().then(() => {
+    playInFlight = true;
+    let promise;
+    try {
+      promise = audio.play();
+    } catch {
+      playInFlight = false;
+      paintDock();
+      return;
+    }
+    if (promise && typeof promise.then === 'function') {
+      promise.then(() => {
+        playInFlight = false;
+        hasStarted = true;
+        paintDock();
+      }).catch(() => {
+        playInFlight = false;
+        if (!hasStarted) {
+          try { audio.currentTime = 0; } catch {}
+        }
+        paintDock();
+      });
+    } else {
+      playInFlight = false;
       hasStarted = true;
       paintDock();
-    }).catch(() => {
-      // Browser blocked unmuted autoplay before any user gesture:
-      // keep track ready right at 0:00 (do NOT advance silently while muted)
-      if (!hasStarted) {
-        try { audio.currentTime = 0; } catch {}
-      }
-      paintDock();
-    });
+    }
   }
 
   window.__startMusic = () => {
     wanted = true;
-    startPlayback(!hasStarted);
+    startPlayback(!hasStarted, true);
   };
 
   function loadTrack(newIdx, autoPlay = true) {
@@ -861,7 +881,7 @@ for (let i = 0; i < 20; i++) {
     } else {
       try { audio.currentTime = 0; } catch {}
     }
-    if (autoPlay && wanted) startPlayback(true);
+    if (autoPlay && wanted) startPlayback(true, true);
     paintDock();
   }
 
@@ -978,17 +998,34 @@ for (let i = 0; i < 20; i++) {
     paintDock();
   }
 
-  /* Fast startup: start playing m1 (or first found song) from 0:00 immediately,
+  // Immediately try unmuted autoplay at 0:00 on page load
+  startPlayback(true, true);
+
+  /* Confirm m1 (or swap cleanly if m1 is a different extension / missing),
      while scanning m2..m8 and loading lyrics in the background. */
   (async () => {
     let startedFirst = false;
 
     const firstUrl = await probeAudio(tracks[0].baseName, true);
-    if (firstUrl && !tracks[0].isLocal) {
-      tracks[0].url = firstUrl;
-      startedFirst = true;
-      loadTrack(0, true);
-      enrichTrack(tracks[0]);
+    if (!tracks[0].isLocal) {
+      if (firstUrl) {
+        tracks[0].url = firstUrl;
+        startedFirst = true;
+        if (audio.getAttribute('data-url') !== firstUrl) {
+          loadTrack(0, true);
+        } else if (wanted && !isAudible()) {
+          startPlayback(!hasStarted);
+        }
+        enrichTrack(tracks[0]);
+      } else {
+        // Pre-seeded ./m1.mp3 doesn't exist; clear it cleanly so fallback picks next song
+        tracks[0].url = null;
+        if (audio.getAttribute('data-url') === './m1.mp3') {
+          audio.pause();
+          audio.removeAttribute('src');
+          audio.removeAttribute('data-url');
+        }
+      }
     }
 
     await Promise.all(
