@@ -437,8 +437,8 @@ const STORY = {
    Optional: add custom title/artist/fallback lyrics for any track id below. */
 const MAX_SONGS = 8;
 const SONG_OVERRIDES = {
-  m1: { title: "Song 1", artist: "", lyrics: "" },
-  m2: { title: "Song 2", artist: "", lyrics: "" }
+  m1: { title: "Snowman", artist: "Sia", lyrics: "" },
+  m2: { title: "Sparks", artist: "Coldplay", lyrics: "" }
 };
 const SONGS = Array.from({ length: MAX_SONGS }, (_, i) => {
   const id = `m${i + 1}`;
@@ -522,6 +522,10 @@ for (let i = 0; i < 20; i++) {
   function parseLrc(raw, source = 'lrc') {
     const om = raw.match(OFFSET_RE);
     const offsetSec = om ? Number(om[1]) / 1000 : 0;
+    const tiMatch = raw.match(/^\[ti:([^\]]+)\]/im);
+    const arMatch = raw.match(/^\[ar:([^\]]+)\]/im);
+    const title = tiMatch ? tiMatch[1].trim() : '';
+    const artist = arMatch ? arMatch[1].trim() : '';
     const cues = [];
     for (const line of raw.replace(/\r\n?/g, '\n').split('\n')) {
       const trimmed = line.trim();
@@ -538,7 +542,7 @@ for (let i = 0; i < 20; i++) {
     }
     if (!cues.length) return null;
     cues.sort((a, b) => a.time - b.time);
-    return { cues, isSynced: true, source };
+    return { cues, isSynced: true, source, title, artist };
   }
 
   function parseTs(ts) {
@@ -991,7 +995,9 @@ for (let i = 0; i < 20; i++) {
     const [extLyr, id3] = await Promise.all([probeLyrics(t.baseName), id3FromUrl(t.url)]);
     if (t.isLocal) return;
     if (id3.title) t.title = id3.title;
+    else if (extLyr && extLyr.title) t.title = extLyr.title;
     if (id3.artist) t.artist = id3.artist;
+    else if (extLyr && extLyr.artist) t.artist = extLyr.artist;
     if (extLyr) t.lyrics = extLyr;
     else if (id3.lyrics) t.lyrics = id3.lyrics;
     lastCue = -99;
