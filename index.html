@@ -4,13 +4,12 @@
   FOR YOU, ALFIYA — 100% STANDALONE HTML VERSION (NO BUILD STEP NEEDED)
   TO LAUNCH ON GITHUB PAGES:
     1. Rename this file to `index.html`.
-    2. Upload it to your GitHub repo right beside:
-         - m1.mp3  (also supports .m4a, .wav, .ogg, .aac)
-         - m2.mp3  (also supports .m4a, .wav, .ogg, .aac)
+    2. Upload it to your GitHub repo right beside your songs:
+         - m1.mp3, m2.mp3 ... up to m8.mp3 (also supports .m4a, .wav, .ogg, .aac)
+           It automatically loops ONLY the songs that exist!
        Optional caption files (for exact synced lyrics):
-         - m1.lrc  (also supports .vtt, .srt)
-         - m2.lrc  (also supports .vtt, .srt)
-       (Embedded ID3v2 lyrics inside m1.mp3 / m2.mp3 are also read automatically!)
+         - m1.lrc, m2.lrc ... m8.lrc (also supports .vtt, .srt)
+       (Embedded ID3v2 lyrics inside the MP3 files are also read automatically!)
     3. Enable GitHub Pages on your repo branch. Done!
   TO EDIT WORDS: search for "EDIT YOUR WORDS HERE".
   TO TEST COUNTDOWN: add ?preview to the end of the URL.
@@ -434,11 +433,18 @@ const STORY = {
   signoff: "Always yours,"
 };
 
-/* Optional fallback lyrics if you don't upload m1.lrc / m2.lrc or embed ID3 lyrics */
-const SONGS = [
-  { id: "m1", baseName: "m1", title: "Song 1", artist: "", lyrics: "" },
-  { id: "m2", baseName: "m2", title: "Song 2", artist: "", lyrics: "" }
-];
+/* Songs: automatically scans m1, m2, m3 ... up to MAX_SONGS (m8) and loops ONLY the songs that exist.
+   Optional: add custom title/artist/fallback lyrics for any track id below. */
+const MAX_SONGS = 8;
+const SONG_OVERRIDES = {
+  m1: { title: "Song 1", artist: "", lyrics: "" },
+  m2: { title: "Song 2", artist: "", lyrics: "" }
+};
+const SONGS = Array.from({ length: MAX_SONGS }, (_, i) => {
+  const id = `m${i + 1}`;
+  const o = SONG_OVERRIDES[id] || {};
+  return { id, baseName: id, title: o.title || `Song ${i + 1}`, artist: o.artist || "", lyrics: o.lyrics || "" };
+});
 /* ========================= end of words ===================== */
 
 const $ = s => document.querySelector(s);
@@ -710,11 +716,12 @@ for (let i = 0; i < 20; i++) {
     } catch { return { lyrics: null }; }
   }
 
-  async function probeAudio(base) {
-    for (const ext of AUDIO_EXTS) {
+  async function probeAudio(base, isPrimary = false) {
+    const exts = isPrimary ? AUDIO_EXTS : ['mp3', 'm4a', 'wav', 'ogg'];
+    for (const ext of exts) {
       const url = `./${base}.${ext}`;
       try {
-        // Try fast HEAD first (works cleanly on GitHub Pages with zero download overhead)
+        // Fast HEAD first (works cleanly on GitHub Pages with zero download overhead)
         const head = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
         if (head.ok) {
           const ct = (head.headers.get('content-type') || '').toLowerCase();
@@ -764,9 +771,7 @@ for (let i = 0; i < 20; i++) {
     title: s.title, artist: s.artist || '',
     lyrics: s.lyrics && s.lyrics.trim() ? parseAnyLyrics(s.lyrics, 'auto', 'config') : null
   }));
-  let idx = 0, wanted = true, showCC = true, checked = false, lastCue = -99, lastTrackId = '';
-  try { wanted = sessionStorage.getItem('music') !== 'off'; } catch {}
-  const saveWanted = () => { try { sessionStorage.setItem('music', wanted ? 'on' : 'off'); } catch {} };
+  let idx = 0, wanted = true, hasStarted = false, showCC = true, checked = false, lastCue = -99, lastTrackId = '';
   const playableIndices = () => tracks.map((t, i) => t.url ? i : -1).filter(i => i >= 0);
   const hasHosted = () => tracks.some(t => t.url && !t.isLocal);
   const isPlaying = () => !audio.paused && !audio.ended && !!audio.getAttribute('data-url');
@@ -778,9 +783,9 @@ for (let i = 0; i < 20; i++) {
     $('#musicDock').classList.toggle('blocked', !on && wanted && !!(cur && cur.url));
     $('#playBtn').textContent = p.length === 0 ? '♪' : on ? '❚❚' : '▶';
     $('#playBtn').setAttribute('aria-pressed', on);
-    $('#playBtn').setAttribute('aria-label', p.length === 0 ? 'Load songs m1 and m2' : on ? 'Pause music' : 'Play music');
-    $('#trackTitle').textContent = p.length ? (cur.title || cur.id.toUpperCase()) : (checked ? 'Add m1 & m2' : 'Music');
-    $('#trackSub').textContent = p.length ? (cur.artist || `${cur.id.toUpperCase()} · ${p.length} songs`) : (checked ? 'Tap to load' : 'Loading');
+    $('#playBtn').setAttribute('aria-label', p.length === 0 ? 'Load songs' : on ? 'Pause music' : 'Play music');
+    $('#trackTitle').textContent = p.length ? (cur.title || cur.id.toUpperCase()) : (checked ? 'Add m1, m2…' : 'Music');
+    $('#trackSub').textContent = p.length ? (cur.artist || `${cur.id.toUpperCase()} · ${p.length} ${p.length === 1 ? 'song' : 'songs'}`) : (checked ? 'Tap to load' : 'Loading');
     const multi = p.length > 1;
     $('#navDiv').hidden = $('#prevBtn').hidden = $('#nextBtn').hidden = !multi;
     $('#ccDiv').hidden = $('#ccBtn').hidden = !hasLyrics;
@@ -809,9 +814,7 @@ for (let i = 0; i < 20; i++) {
     $('#capNext').textContent = next ? next.text : '';
   }
 
-  let awaitingUnmute = false;
-
-  function tryAutoPlay(fromGesture = false) {
+  function startPlayback(resetToBeginning = false) {
     const p = playableIndices();
     if (!wanted || !p.length) return;
     if (!tracks[idx] || !tracks[idx].url) {
@@ -823,36 +826,27 @@ for (let i = 0; i < 20; i++) {
       audio.setAttribute('data-url', cur.url);
       audio.currentTime = 0;
       audio.load();
-    }
-    if (fromGesture) {
-      audio.muted = false;
-      awaitingUnmute = false;
-      audio.play().then(paintDock, paintDock);
-      return;
+    } else if (resetToBeginning) {
+      try { audio.currentTime = 0; } catch {}
     }
     audio.muted = false;
+    audio.volume = 1;
     audio.play().then(() => {
-      awaitingUnmute = false;
+      hasStarted = true;
       paintDock();
     }).catch(() => {
-      // Browser blocked unmuted autoplay before first interaction:
-      // warm up muted playback immediately so it's live and unmute on first touch/click/key.
-      audio.muted = true;
-      audio.play().then(() => {
-        awaitingUnmute = true;
-        paintDock();
-      }).catch(() => {
-        audio.muted = false;
-        awaitingUnmute = false;
-        paintDock();
-      });
+      // Browser blocked unmuted autoplay before any user gesture:
+      // keep track ready right at 0:00 (do NOT advance silently while muted)
+      if (!hasStarted) {
+        try { audio.currentTime = 0; } catch {}
+      }
+      paintDock();
     });
   }
 
   window.__startMusic = () => {
     wanted = true;
-    saveWanted();
-    tryAutoPlay(true);
+    startPlayback(!hasStarted);
   };
 
   function loadTrack(newIdx, autoPlay = true) {
@@ -864,8 +858,10 @@ for (let i = 0; i < 20; i++) {
       audio.setAttribute('data-url', cur.url);
       audio.currentTime = 0;
       audio.load();
+    } else {
+      try { audio.currentTime = 0; } catch {}
     }
-    if (autoPlay && wanted) tryAutoPlay(false);
+    if (autoPlay && wanted) startPlayback(true);
     paintDock();
   }
 
@@ -874,12 +870,15 @@ for (let i = 0; i < 20; i++) {
     if (p.length <= 1) return;
     const pos = p.indexOf(idx);
     const nextIdx = p[(pos === -1 ? 0 : pos + dir + p.length) % p.length];
-    wanted = true; saveWanted(); loadTrack(nextIdx, true);
+    wanted = true;
+    loadTrack(nextIdx, true);
   }
 
   function renderDrawer() {
     const list = $('#drawerList'); list.innerHTML = '';
-    tracks.forEach((t, i) => {
+    const visibleTracks = tracks.filter((t, i) => i < 2 || !!t.url);
+    visibleTracks.forEach(t => {
+      const i = tracks.indexOf(t);
       const card = el('div', 'md-card' + (i === idx && t.url ? ' active' : ''));
       const top = el('div', 'md-card-top'), info = el('div');
       info.append(el('p', 'md-title', `${t.id.toUpperCase()} — ${t.title}`));
@@ -889,8 +888,8 @@ for (let i = 0; i < 20; i++) {
       info.append(el('p', 'md-sub', sub));
       top.append(info);
       if (t.url) {
-        const pb = el('button', 'md-pill', i === idx && isPlaying() ? 'Playing' : 'Play');
-        pb.onclick = () => { wanted = true; saveWanted(); loadTrack(i, true); renderDrawer(); };
+        const pb = el('button', 'md-pill', i === idx && isAudible() ? 'Playing' : 'Play');
+        pb.onclick = () => { wanted = true; loadTrack(i, true); renderDrawer(); };
         top.append(pb);
       }
       const acts = el('div', 'md-actions');
@@ -903,7 +902,7 @@ for (let i = 0; i < 20; i++) {
         t.title = id3.title || f.name.replace(/\.[^/.]+$/, '') || t.title;
         if (id3.artist) t.artist = id3.artist;
         if (id3.lyrics) t.lyrics = id3.lyrics;
-        wanted = true; saveWanted(); loadTrack(i, true); renderDrawer();
+        wanted = true; loadTrack(i, true); renderDrawer();
       };
       aLbl.append(aIn);
       const lLbl = el('label', 'md-pill', t.lyrics ? 'Replace lyrics' : 'Add .lrc / .vtt');
@@ -924,8 +923,8 @@ for (let i = 0; i < 20; i++) {
   $('#playBtn').onclick = () => {
     const p = playableIndices();
     if (!p.length) { renderDrawer(); $('#musicDrawer').hidden = false; return; }
-    if (isAudible()) { wanted = false; saveWanted(); audio.pause(); paintDock(); }
-    else { wanted = true; saveWanted(); tryAutoPlay(true); }
+    if (isAudible()) { wanted = false; audio.pause(); paintDock(); }
+    else { wanted = true; startPlayback(!hasStarted); }
   };
   $('#metaBtn').onclick = () => {
     if (!hasHosted()) { renderDrawer(); $('#musicDrawer').hidden = !$('#musicDrawer').hidden; }
@@ -938,7 +937,7 @@ for (let i = 0; i < 20; i++) {
   $('#musicDrawer').onclick = e => { if (e.target === $('#musicDrawer')) $('#musicDrawer').hidden = true; };
 
   audio.addEventListener('canplay', () => {
-    if (wanted && !isPlaying() && tracks[idx].url) tryAutoPlay(false);
+    if (wanted && !isAudible() && tracks[idx] && tracks[idx].url) startPlayback(!hasStarted);
   });
   audio.addEventListener('play', paintDock);
   audio.addEventListener('pause', paintDock);
@@ -947,41 +946,71 @@ for (let i = 0; i < 20; i++) {
   audio.addEventListener('ended', () => {
     const p = playableIndices();
     if (!p.length) return;
-    if (p.length === 1) { audio.currentTime = 0; audio.play().then(paintDock, paintDock); }
-    else switchDir(1);
+    if (p.length === 1) {
+      audio.currentTime = 0;
+      wanted = true;
+      audio.play().then(() => { hasStarted = true; paintDock(); }, paintDock);
+    } else {
+      switchDir(1);
+    }
   });
 
   const unlock = e => {
-    if (!wanted || !tracks[idx].url) return;
+    if (!wanted || isAudible() || !tracks[idx] || !tracks[idx].url) return;
     if (e.target && e.target.closest && e.target.closest('.music-dock,.music-drawer')) return;
-    if (awaitingUnmute || audio.muted || !isPlaying()) {
-      tryAutoPlay(true);
-    }
+    startPlayback(!hasStarted);
   };
-  ['pointerdown', 'mousedown', 'touchstart', 'click', 'touchend', 'keydown'].forEach(n => document.addEventListener(n, unlock, true));
+  ['pointerdown', 'mousedown', 'touchstart', 'click', 'touchend', 'keydown'].forEach(n => document.addEventListener(n, unlock, { capture: true, passive: true }));
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) audio.pause();
-    else if (wanted && tracks[idx].url) tryAutoPlay(false);
+    else if (wanted && tracks[idx] && tracks[idx].url) startPlayback(!hasStarted);
   });
 
-  /* Fast audio-first discovery so m1 plays immediately on open, lyrics load in background */
-  Promise.all(tracks.map(async t => { t.url = await probeAudio(t.baseName); })).then(() => {
+  async function enrichTrack(t) {
+    if (!t.url || t.isLocal) return;
+    const [extLyr, id3] = await Promise.all([probeLyrics(t.baseName), id3FromUrl(t.url)]);
+    if (t.isLocal) return;
+    if (id3.title) t.title = id3.title;
+    if (id3.artist) t.artist = id3.artist;
+    if (extLyr) t.lyrics = extLyr;
+    else if (id3.lyrics) t.lyrics = id3.lyrics;
+    lastCue = -99;
+    paintDock();
+  }
+
+  /* Fast startup: start playing m1 (or first found song) from 0:00 immediately,
+     while scanning m2..m8 and loading lyrics in the background. */
+  (async () => {
+    let startedFirst = false;
+
+    const firstUrl = await probeAudio(tracks[0].baseName, true);
+    if (firstUrl && !tracks[0].isLocal) {
+      tracks[0].url = firstUrl;
+      startedFirst = true;
+      loadTrack(0, true);
+      enrichTrack(tracks[0]);
+    }
+
+    await Promise.all(
+      tracks.slice(1).map(async (t, offset) => {
+        const i = offset + 1;
+        const url = await probeAudio(t.baseName, i === 1);
+        if (!url || t.isLocal) return;
+        t.url = url;
+        if (!startedFirst) {
+          startedFirst = true;
+          const firstIdx = playableIndices()[0];
+          loadTrack(firstIdx, true);
+        } else {
+          paintDock();
+        }
+        enrichTrack(t);
+      })
+    );
+
     checked = true;
-    const p = playableIndices();
-    if (p.length) loadTrack(p[0], true);
-    else paintDock();
-    tracks.forEach(async t => {
-      if (!t.url) return;
-      const [extLyr, id3] = await Promise.all([probeLyrics(t.baseName), id3FromUrl(t.url)]);
-      if (t.isLocal) return;
-      if (id3.title) t.title = id3.title;
-      if (id3.artist) t.artist = id3.artist;
-      if (extLyr) t.lyrics = extLyr;
-      else if (id3.lyrics) t.lyrics = id3.lyrics;
-      lastCue = -99;
-      paintDock();
-    });
-  });
+    paintDock();
+  })();
   paintDock();
 })();
 
