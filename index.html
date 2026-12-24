@@ -44,9 +44,10 @@
 html{scroll-behavior:smooth}
 body{background:var(--wine);color:var(--parch);font-family:var(--serif);font-size:20px;line-height:1.6;overflow-x:hidden}
 body.locked{overflow:hidden;height:100vh}
-body.locked nav,body.locked #site{visibility:hidden}
+body.locked nav,body.locked #site{visibility:hidden;pointer-events:none}
 button{font:inherit;color:inherit;cursor:pointer;background:none;border:0;-webkit-tap-highlight-color:transparent}
 button:focus-visible,a:focus-visible{outline:2px solid var(--candle);outline-offset:4px}
+[hidden]{display:none!important}
 .caps{font-family:var(--sans);font-size:.7rem;letter-spacing:.34em;text-transform:uppercase}
 .btn{font-family:var(--sans);font-size:.72rem;letter-spacing:.28em;text-transform:uppercase;min-height:46px;padding:0 26px;border:1px solid var(--gold);border-radius:40px;color:var(--champ);transition:background .4s,box-shadow .4s;display:inline-flex;align-items:center;justify-content:center}
 .btn:hover{background:rgba(201,166,109,.14);box-shadow:0 0 24px rgba(246,214,155,.25)}
@@ -285,12 +286,12 @@ background:radial-gradient(ellipse at center,#fdf7ec 45%,#efdfc0 88%,#d8bd8e);bo
     <div><b id="cs">00</b><span>seconds</span></div>
   </div>
   <p id="cmsg">until Christmas. Tap anywhere for a little love ♥</p>
-  <button class="btn" id="gift" hidden>Open your gift ♥</button>
+  <button class="btn" id="gift" hidden disabled>Open your gift ♥</button>
 </div>
 
 <div class="stage" id="leader" hidden><div class="reel" id="num">3</div></div>
 
-<div class="stage gone" id="intro">
+<div class="stage gone" id="intro" hidden>
   <div class="leak"></div><div class="bar top"></div><div class="bar bot"></div>
   <div class="flare" id="flare"></div>
   <p id="card" aria-live="polite"></p>
@@ -359,7 +360,7 @@ background:radial-gradient(ellipse at center,#fdf7ec 45%,#efdfc0 88%,#d8bd8e);bo
 </div>
 
 <!-- Real 2-song player (m1 & m2) + floating synchronized lyric captions -->
-<audio id="audioEl" autoplay preload="auto"></audio>
+<audio id="audioEl" autoplay playsinline preload="auto"></audio>
 
 <div id="lyric-captions" class="empty" hidden aria-live="polite" aria-atomic="true">
   <p class="lyric-prev" id="capPrev"></p>
@@ -713,14 +714,26 @@ for (let i = 0; i < 20; i++) {
     for (const ext of AUDIO_EXTS) {
       const url = `./${base}.${ext}`;
       try {
-        const res = await fetch(url, { headers: { Range: 'bytes=0-15' } });
-        if (!res.ok) continue;
-        const ct = (res.headers.get('content-type') || '').toLowerCase();
-        if (ct.includes('text/html') || ct.includes('application/json')) continue;
-        const buf = await res.arrayBuffer();
-        if (!buf.byteLength) continue;
-        if (isHtmlLike(new TextDecoder().decode(buf.slice(0, 16)))) continue;
-        return url;
+        // Try fast HEAD first (works cleanly on GitHub Pages with zero download overhead)
+        const head = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
+        if (head.ok) {
+          const ct = (head.headers.get('content-type') || '').toLowerCase();
+          if (!ct.includes('text/html') && !ct.includes('application/json')) {
+            return url;
+          }
+          continue;
+        }
+        // Fallback to small Range GET if host blocks HEAD
+        if (head.status === 405 || head.status === 403) {
+          const res = await fetch(url, { headers: { Range: 'bytes=0-15' } });
+          if (!res.ok) continue;
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html') || ct.includes('application/json')) continue;
+          const buf = await res.arrayBuffer();
+          if (!buf.byteLength) continue;
+          if (isHtmlLike(new TextDecoder().decode(buf.slice(0, 16)))) continue;
+          return url;
+        }
       } catch {}
     }
     return null;
@@ -757,9 +770,10 @@ for (let i = 0; i < 20; i++) {
   const playableIndices = () => tracks.map((t, i) => t.url ? i : -1).filter(i => i >= 0);
   const hasHosted = () => tracks.some(t => t.url && !t.isLocal);
   const isPlaying = () => !audio.paused && !audio.ended && !!audio.getAttribute('data-url');
+  const isAudible = () => isPlaying() && !audio.muted;
 
   function paintDock() {
-    const p = playableIndices(), cur = tracks[idx], on = isPlaying();
+    const p = playableIndices(), cur = tracks[idx], on = isAudible();
     const hasLyrics = !!(cur && cur.lyrics && cur.lyrics.cues.length);
     $('#musicDock').classList.toggle('blocked', !on && wanted && !!(cur && cur.url));
     $('#playBtn').textContent = p.length === 0 ? '♪' : on ? '❚❚' : '▶';
@@ -780,7 +794,7 @@ for (let i = 0; i < 20; i++) {
     const hasLyrics = !!(cur && cur.lyrics && cur.lyrics.cues.length);
     if (!showCC || !hasLyrics) { box.hidden = true; box.classList.add('empty'); return; }
     box.hidden = false;
-    const ci = isPlaying() ? getActiveCue(cur.lyrics, audio.currentTime, audio.duration) : -1;
+    const ci = isAudible() ? getActiveCue(cur.lyrics, audio.currentTime, audio.duration) : -1;
     const active = ci >= 0 ? cur.lyrics.cues[ci] : null;
     if (!active || !active.text) { box.classList.add('empty'); return; }
     box.classList.remove('empty');
@@ -795,6 +809,52 @@ for (let i = 0; i < 20; i++) {
     $('#capNext').textContent = next ? next.text : '';
   }
 
+  let awaitingUnmute = false;
+
+  function tryAutoPlay(fromGesture = false) {
+    const p = playableIndices();
+    if (!wanted || !p.length) return;
+    if (!tracks[idx] || !tracks[idx].url) {
+      idx = p[0];
+    }
+    const cur = tracks[idx];
+    if (audio.getAttribute('data-url') !== cur.url) {
+      audio.src = cur.url;
+      audio.setAttribute('data-url', cur.url);
+      audio.currentTime = 0;
+      audio.load();
+    }
+    if (fromGesture) {
+      audio.muted = false;
+      awaitingUnmute = false;
+      audio.play().then(paintDock, paintDock);
+      return;
+    }
+    audio.muted = false;
+    audio.play().then(() => {
+      awaitingUnmute = false;
+      paintDock();
+    }).catch(() => {
+      // Browser blocked unmuted autoplay before first interaction:
+      // warm up muted playback immediately so it's live and unmute on first touch/click/key.
+      audio.muted = true;
+      audio.play().then(() => {
+        awaitingUnmute = true;
+        paintDock();
+      }).catch(() => {
+        audio.muted = false;
+        awaitingUnmute = false;
+        paintDock();
+      });
+    });
+  }
+
+  window.__startMusic = () => {
+    wanted = true;
+    saveWanted();
+    tryAutoPlay(true);
+  };
+
   function loadTrack(newIdx, autoPlay = true) {
     idx = newIdx; lastCue = -99;
     const cur = tracks[idx];
@@ -805,7 +865,7 @@ for (let i = 0; i < 20; i++) {
       audio.currentTime = 0;
       audio.load();
     }
-    if (autoPlay && wanted) audio.play().then(paintDock, paintDock);
+    if (autoPlay && wanted) tryAutoPlay(false);
     paintDock();
   }
 
@@ -864,8 +924,8 @@ for (let i = 0; i < 20; i++) {
   $('#playBtn').onclick = () => {
     const p = playableIndices();
     if (!p.length) { renderDrawer(); $('#musicDrawer').hidden = false; return; }
-    if (isPlaying()) { wanted = false; saveWanted(); audio.pause(); paintDock(); }
-    else { wanted = true; saveWanted(); tracks[idx].url ? audio.play().then(paintDock, paintDock) : loadTrack(p[0], true); }
+    if (isAudible()) { wanted = false; saveWanted(); audio.pause(); paintDock(); }
+    else { wanted = true; saveWanted(); tryAutoPlay(true); }
   };
   $('#metaBtn').onclick = () => {
     if (!hasHosted()) { renderDrawer(); $('#musicDrawer').hidden = !$('#musicDrawer').hidden; }
@@ -877,7 +937,9 @@ for (let i = 0; i < 20; i++) {
   $('#closeDrawer').onclick = () => $('#musicDrawer').hidden = true;
   $('#musicDrawer').onclick = e => { if (e.target === $('#musicDrawer')) $('#musicDrawer').hidden = true; };
 
-  audio.addEventListener('canplay', () => { if (wanted && !isPlaying() && tracks[idx].url) audio.play().then(paintDock, paintDock); });
+  audio.addEventListener('canplay', () => {
+    if (wanted && !isPlaying() && tracks[idx].url) tryAutoPlay(false);
+  });
   audio.addEventListener('play', paintDock);
   audio.addEventListener('pause', paintDock);
   audio.addEventListener('timeupdate', paintCaptions);
@@ -890,14 +952,16 @@ for (let i = 0; i < 20; i++) {
   });
 
   const unlock = e => {
-    if (wanted && !isPlaying() && tracks[idx].url && !e.target.closest?.('.music-dock,.music-drawer')) {
-      audio.play().then(paintDock, paintDock);
+    if (!wanted || !tracks[idx].url) return;
+    if (e.target && e.target.closest && e.target.closest('.music-dock,.music-drawer')) return;
+    if (awaitingUnmute || audio.muted || !isPlaying()) {
+      tryAutoPlay(true);
     }
   };
-  ['pointerdown', 'click', 'touchend', 'keydown'].forEach(n => document.addEventListener(n, unlock, true));
+  ['pointerdown', 'mousedown', 'touchstart', 'click', 'touchend', 'keydown'].forEach(n => document.addEventListener(n, unlock, true));
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) audio.pause();
-    else if (wanted && tracks[idx].url) audio.play().then(paintDock, paintDock);
+    else if (wanted && tracks[idx].url) tryAutoPlay(false);
   });
 
   /* Fast audio-first discovery so m1 plays immediately on open, lyrics load in background */
@@ -939,16 +1003,20 @@ function runIntro() {
 function toEnvelope() {
   clearTimeout(introTimer); FX.release();
   $('#envelope').hidden = false; $('#envelope').classList.remove('gone');
-  $('#intro').classList.add('gone');
+  $('#intro').classList.add('gone'); $('#intro').hidden = true;
 }
-$('#skip').onclick = toEnvelope;
+$('#skip').onclick = () => { window.__startMusic?.(); toEnvelope(); };
 $('#seal').onclick = () => {
+  window.__startMusic?.();
   $('#env').classList.add('open');
   setTimeout(() => { $('#envelope').classList.add('ready', 'read'); FX.show(4); }, reduced ? 100 : 2600);
 };
 let observed = false;
 $('#enter').onclick = () => {
-  $('#envelope').classList.add('gone'); document.body.classList.remove('locked');
+  if (!countdownDone) return;
+  window.__startMusic?.();
+  $('#envelope').classList.add('gone'); $('#envelope').hidden = true;
+  document.body.classList.remove('locked');
   $('#site').inert = false; scrollTo({ top: 0, behavior: 'instant' });
   if (!observed) { observed = true; observe(); }
 };
@@ -956,7 +1024,7 @@ $('#replay').onclick = () => {
   scrollTo({ top: 0, behavior: 'instant' });
   document.body.classList.add('locked'); $('#site').inert = true;
   $('#env').classList.remove('open'); $('#envelope').classList.remove('ready', 'read'); $('#envelope').hidden = true;
-  $('#intro').classList.remove('gone'); runIntro();
+  $('#intro').hidden = false; $('#intro').classList.remove('gone'); runIntro();
 };
 
 /* ---------- special message ---------- */
@@ -1010,27 +1078,51 @@ const FX = (() => {
 })();
 
 /* ---------- countdown to Christmas ---------- */
+let countdownDone = false;
 function countdown() {
-  const target = location.search.includes('preview') ? Date.now() + 5000 : new Date(2026, 11, 25).getTime();
+  const target = location.search.includes('preview') ? Date.now() + 5000 : new Date(2026, 11, 25, 0, 0, 0, 0).getTime();
   let timer;
   function tick() {
     let t = Math.max(0, Math.ceil((target - Date.now()) / 1000));
     $('#cd').textContent = t / 86400 | 0;
     [['#ch', t / 3600 % 24], ['#cm', t / 60 % 60], ['#cs', t % 60]].forEach(([id, v]) => $(id).textContent = String(v | 0).padStart(2, '0'));
-    if (t) return;
+    if (t > 0) {
+      countdownDone = false;
+      $('#gift').hidden = true;
+      $('#gift').disabled = true;
+      return;
+    }
     clearInterval(timer);
+    countdownDone = true;
     $('#count h1').textContent = 'Merry Christmas, Alfiya!';
     $('#cmsg').textContent = 'It’s time. Turn your sound on.';
-    $('#gift').hidden = false; FX.show(6);
+    $('#gift').hidden = false;
+    $('#gift').disabled = false;
+    FX.show(6);
   }
   timer = setInterval(tick, 250); tick();
 }
 $('#gift').onclick = () => {
+  if (!countdownDone) return;
+  window.__startMusic?.();
   $('#count').classList.add('gone');
-  const play = () => { $('#leader').classList.add('gone'); $('#intro').classList.remove('gone'); runIntro(); };
+  $('#count').hidden = true;
+  const play = () => {
+    $('#leader').classList.add('gone');
+    $('#leader').hidden = true;
+    $('#intro').hidden = false;
+    $('#intro').classList.remove('gone');
+    runIntro();
+  };
   if (reduced) return play();
-  let n = 3; $('#leader').hidden = false;
-  const t = setInterval(() => { if (--n) $('#num').textContent = n; else { clearInterval(t); play(); } }, 1000);
+  let n = 3;
+  $('#num').textContent = String(n);
+  $('#leader').hidden = false;
+  $('#leader').classList.remove('gone');
+  const t = setInterval(() => {
+    if (--n > 0) $('#num').textContent = String(n);
+    else { clearInterval(t); play(); }
+  }, 1000);
 };
 
 /* ---------- scroll scenes ---------- */
